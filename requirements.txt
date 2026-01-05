@@ -1,0 +1,6 @@
+# ── Core Framework ──
+llama-index-core
+llama-index-readers-file
+
+# ── Utilities ──
+python-dotenv
