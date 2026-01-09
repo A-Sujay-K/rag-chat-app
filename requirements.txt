@@ -2,5 +2,14 @@
 llama-index-core
 llama-index-readers-file
 
+# ── LLM Integrations ──
+llama-index-llms-openai
+llama-index-llms-ollama
+
+# ── Embedding Integrations ──
+llama-index-embeddings-openai
+llama-index-embeddings-huggingface
+
 # ── Utilities ──
 python-dotenv
+sentence-transformers
