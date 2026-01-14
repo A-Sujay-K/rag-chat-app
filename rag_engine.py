@@ -82,8 +82,17 @@ def configure_settings():
     Settings.chunk_overlap = CHUNK_OVERLAP
 
 
+# ── Supported file extensions ─────────────────────────────────────
 SUPPORTED_EXTENSIONS = [
-    ".pdf", ".txt", ".md", ".docx",
+    # Documents
+    ".pdf", ".txt", ".md", ".docx", ".rtf", ".csv",
+    # Code
+    ".py", ".js", ".ts", ".jsx", ".tsx",
+    ".java", ".cpp", ".c", ".h", ".hpp",
+    ".go", ".rs", ".rb", ".php", ".swift",
+    ".kt", ".scala", ".r", ".sql",
+    ".html", ".css", ".scss", ".xml", ".json", ".yaml", ".yml",
+    ".toml", ".ini", ".cfg", ".sh", ".bat", ".ps1",
 ]
 
 
@@ -99,6 +108,20 @@ def ingest_documents() -> VectorStoreIndex:
             f"No documents found. Please add files to the '{DATA_DIR}/' folder."
         )
 
+    has_files = any(
+        f
+        for _, _, files in os.walk(DATA_DIR)
+        for f in files
+        if any(f.endswith(ext) for ext in SUPPORTED_EXTENSIONS)
+    )
+    if not has_files:
+        raise FileNotFoundError(
+            f"No supported files found in '{DATA_DIR}/'. "
+            f"Add PDFs, text files, code, or Word documents and try again."
+        )
+
+    print(f"Scanning '{DATA_DIR}' for documents...")
+
     reader = SimpleDirectoryReader(
         input_dir=DATA_DIR,
         recursive=True,
@@ -108,4 +131,5 @@ def ingest_documents() -> VectorStoreIndex:
     print(f"Loaded {len(documents)} document chunks from {DATA_DIR}")
 
     index = VectorStoreIndex.from_documents(documents, show_progress=True)
+    print("Ingestion complete!")
     return index
