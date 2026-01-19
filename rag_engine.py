@@ -7,6 +7,7 @@ providers via config.py.
 """
 
 import os
+import chromadb
 
 from config import (
     LLM_PROVIDER,
@@ -20,13 +21,17 @@ from config import (
     CHUNK_SIZE,
     CHUNK_OVERLAP,
     DATA_DIR,
+    CHROMA_DB_DIR,
+    CHROMA_COLLECTION,
 )
 
 from llama_index.core import (
     VectorStoreIndex,
     SimpleDirectoryReader,
+    StorageContext,
     Settings,
 )
+from llama_index.vector_stores.chroma import ChromaVectorStore
 
 
 def get_llm():
@@ -96,9 +101,19 @@ SUPPORTED_EXTENSIONS = [
 ]
 
 
+def _get_chroma_vector_store() -> ChromaVectorStore:
+    """Create or connect to the persistent ChromaDB vector store."""
+    chroma_client = chromadb.PersistentClient(path=CHROMA_DB_DIR)
+    chroma_collection = chroma_client.get_or_create_collection(CHROMA_COLLECTION)
+    return ChromaVectorStore(chroma_collection=chroma_collection)
+
+
 def ingest_documents() -> VectorStoreIndex:
     """
-    Read all supported files from DATA_DIR and build a simple in-memory index.
+    Read all supported files from DATA_DIR, chunk them, embed them,
+    and store the resulting vectors in ChromaDB.
+
+    Returns the built VectorStoreIndex.
     """
     configure_settings()
 
@@ -130,6 +145,26 @@ def ingest_documents() -> VectorStoreIndex:
     documents = reader.load_data()
     print(f"Loaded {len(documents)} document chunks from {DATA_DIR}")
 
-    index = VectorStoreIndex.from_documents(documents, show_progress=True)
-    print("Ingestion complete!")
+    vector_store = _get_chroma_vector_store()
+    storage_context = StorageContext.from_defaults(vector_store=vector_store)
+
+    print("Embedding and indexing documents...")
+    index = VectorStoreIndex.from_documents(
+        documents,
+        storage_context=storage_context,
+        show_progress=True,
+    )
+
+    print("Ingestion complete! Vector store saved to disk.")
     return index
+
+
+def load_index() -> VectorStoreIndex:
+    """
+    Load an existing index from ChromaDB without re-ingesting documents.
+
+    Call this at query time (e.g., when the Chainlit app starts).
+    """
+    configure_settings()
+    vector_store = _get_chroma_vector_store()
+    return VectorStoreIndex.from_vector_store(vector_store=vector_store)
