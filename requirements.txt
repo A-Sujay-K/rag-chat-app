@@ -10,6 +10,10 @@ llama-index-llms-ollama
 llama-index-embeddings-openai
 llama-index-embeddings-huggingface
 
+# ── Vector Store ──
+llama-index-vector-stores-chroma
+chromadb
+
 # ── Utilities ──
 python-dotenv
 sentence-transformers
