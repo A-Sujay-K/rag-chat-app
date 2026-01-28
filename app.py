@@ -31,3 +31,18 @@ async def on_chat_start():
         content=f"Ready! Ask me anything about your documents.\n"
                 f"Running on {LLM_PROVIDER} LLM with {EMBEDDING_PROVIDER} embeddings."
     ).send()
+
+
+@cl.on_message
+async def on_message(message: cl.Message):
+    """Handle each user message and return the RAG response."""
+    chat_engine = cl.user_session.get("chat_engine")
+
+    if chat_engine is None:
+        await cl.Message(
+            content="Chat engine not initialized. Please refresh the page."
+        ).send()
+        return
+
+    response = await chat_engine.achat(message.content)
+    await cl.Message(content=str(response)).send()
