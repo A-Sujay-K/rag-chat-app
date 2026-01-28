@@ -18,7 +18,9 @@ from config import LLM_PROVIDER, EMBEDDING_PROVIDER
 @cl.on_chat_start
 async def on_chat_start():
     """Initialize the RAG chat engine when a new session begins."""
-    await cl.Message(content="Loading knowledge base... Please wait.").send()
+    await cl.Message(
+        content="Loading knowledge base... Please wait."
+    ).send()
 
     try:
         configure_settings()
@@ -26,7 +28,7 @@ async def on_chat_start():
     except Exception as e:
         await cl.Message(
             content=(
-                f"Failed to load the knowledge base.\n\n"
+                f"**Failed to load the knowledge base.**\n\n"
                 f"```\n{e}\n```\n\n"
                 f"Make sure you have run `python ingest.py` first and that "
                 f"your provider ({LLM_PROVIDER}/{EMBEDDING_PROVIDER}) is configured correctly."
@@ -34,8 +36,10 @@ async def on_chat_start():
         ).send()
         return
 
+    # Create a chat engine with context mode for conversational RAG
     chat_engine = index.as_chat_engine(
         chat_mode="context",
+        streaming=False,
         similarity_top_k=3,
         system_prompt=(
             "You are a helpful, accurate, and friendly assistant. "
@@ -47,11 +51,12 @@ async def on_chat_start():
         ),
     )
 
+    # Persist per-session so each user gets their own chat history
     cl.user_session.set("chat_engine", chat_engine)
 
     await cl.Message(
         content=(
-            f"Ready! Ask me anything about your documents.\n\n"
+            f"**Ready!** Ask me anything about your documents.\n\n"
             f"*Running on `{LLM_PROVIDER}` LLM with `{EMBEDDING_PROVIDER}` embeddings.*"
         )
     ).send()
@@ -64,19 +69,28 @@ async def on_message(message: cl.Message):
 
     if chat_engine is None:
         await cl.Message(
-            content="Chat engine not initialized. Please refresh the page or check the setup instructions."
+            content=(
+                "Chat engine not initialized. "
+                "Please refresh the page or check the setup instructions."
+            )
         ).send()
         return
+
+    # Create an empty message to update later
+    msg = cl.Message(content="")
+    await msg.send()
 
     try:
         response = await chat_engine.achat(message.content)
 
+        full_response = str(response)
+
         # ── Source Attribution ────────────────────────────────────
         source_nodes = response.source_nodes
-        text_elements = []
-        source_names = []
-
         if source_nodes:
+            text_elements = []
+            source_names = []
+
             for i, node in enumerate(source_nodes):
                 metadata = node.node.metadata or {}
                 file_name = metadata.get("file_name", f"Chunk {i + 1}")
@@ -100,14 +114,12 @@ async def on_message(message: cl.Message):
                 )
                 source_names.append(source_name)
 
-        response_text = str(response)
-        if source_names:
-            response_text += "\n\n---\n**Sources:** " + " | ".join(source_names)
+            msg.elements = text_elements
+            full_response += "\n\n---\n**Sources:** " + " | ".join(source_names)
 
-        await cl.Message(
-            content=response_text,
-            elements=text_elements,
-        ).send()
+        msg.content = full_response
+        await msg.update()
 
     except Exception as e:
-        await cl.Message(content=f"An error occurred:\n```\n{e}\n```").send()
+        msg.content = f"An error occurred:\n```\n{e}\n```"
+        await msg.update()
