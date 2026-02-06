@@ -5,6 +5,7 @@ Run with:
     chainlit run app.py -w
 
 Features:
+    - Streaming token-by-token responses
     - Source document attribution with side panels
     - Conversational memory (follow-up questions work)
     - Automatic provider detection from .env
@@ -39,7 +40,7 @@ async def on_chat_start():
     # Create a chat engine with context mode for conversational RAG
     chat_engine = index.as_chat_engine(
         chat_mode="context",
-        streaming=False,
+        streaming=True,
         similarity_top_k=3,
         system_prompt=(
             "You are a helpful, accurate, and friendly assistant. "
@@ -64,7 +65,7 @@ async def on_chat_start():
 
 @cl.on_message
 async def on_message(message: cl.Message):
-    """Handle each user message: get response + show sources."""
+    """Handle each user message: stream response + show sources."""
     chat_engine = cl.user_session.get("chat_engine")
 
     if chat_engine is None:
@@ -76,22 +77,27 @@ async def on_message(message: cl.Message):
         ).send()
         return
 
-    # Create an empty message to update later
+    # Create an empty message to stream into
     msg = cl.Message(content="")
     await msg.send()
 
     try:
-        response = await chat_engine.achat(message.content)
+        # Stream the LLM response token by token
+        streaming_response = await chat_engine.astream_chat(message.content)
 
-        full_response = str(response)
+        full_response = ""
+        async for token in streaming_response.async_response_gen():
+            full_response += token
+            await msg.stream_token(token)
 
         # ── Source Attribution ────────────────────────────────────
-        source_nodes = response.source_nodes
+        source_nodes = streaming_response.source_nodes
         if source_nodes:
             text_elements = []
             source_names = []
 
             for i, node in enumerate(source_nodes):
+                # Try to extract a meaningful source name
                 metadata = node.node.metadata or {}
                 file_name = metadata.get("file_name", f"Chunk {i + 1}")
                 page_label = metadata.get("page_label", "")
@@ -115,9 +121,8 @@ async def on_message(message: cl.Message):
                 source_names.append(source_name)
 
             msg.elements = text_elements
-            full_response += "\n\n---\n**Sources:** " + " | ".join(source_names)
+            msg.content += "\n\n---\n**Sources:** " + " | ".join(source_names)
 
-        msg.content = full_response
         await msg.update()
 
     except Exception as e:
