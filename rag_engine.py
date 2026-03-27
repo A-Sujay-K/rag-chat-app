@@ -34,6 +34,20 @@ from llama_index.core import (
 from llama_index.vector_stores.chroma import ChromaVectorStore
 
 
+# ── Supported file extensions ─────────────────────────────────────
+SUPPORTED_EXTENSIONS = [
+    # Documents
+    ".pdf", ".txt", ".md", ".docx", ".rtf", ".csv",
+    # Code
+    ".py", ".js", ".ts", ".jsx", ".tsx",
+    ".java", ".cpp", ".c", ".h", ".hpp",
+    ".go", ".rs", ".rb", ".php", ".swift",
+    ".kt", ".scala", ".r", ".sql",
+    ".html", ".css", ".scss", ".xml", ".json", ".yaml", ".yml",
+    ".toml", ".ini", ".cfg", ".sh", ".bat", ".ps1",
+]
+
+
 def get_llm():
     """Return the configured LLM instance."""
     if LLM_PROVIDER == "openai":
@@ -87,20 +101,6 @@ def configure_settings():
     Settings.chunk_overlap = CHUNK_OVERLAP
 
 
-# ── Supported file extensions ─────────────────────────────────────
-SUPPORTED_EXTENSIONS = [
-    # Documents
-    ".pdf", ".txt", ".md", ".docx", ".rtf", ".csv",
-    # Code
-    ".py", ".js", ".ts", ".jsx", ".tsx",
-    ".java", ".cpp", ".c", ".h", ".hpp",
-    ".go", ".rs", ".rb", ".php", ".swift",
-    ".kt", ".scala", ".r", ".sql",
-    ".html", ".css", ".scss", ".xml", ".json", ".yaml", ".yml",
-    ".toml", ".ini", ".cfg", ".sh", ".bat", ".ps1",
-]
-
-
 def _get_chroma_vector_store() -> ChromaVectorStore:
     """Create or connect to the persistent ChromaDB vector store."""
     chroma_client = chromadb.PersistentClient(path=CHROMA_DB_DIR)
@@ -123,6 +123,7 @@ def ingest_documents() -> VectorStoreIndex:
             f"No documents found. Please add files to the '{DATA_DIR}/' folder."
         )
 
+    # Check that there are actual files in the directory
     has_files = any(
         f
         for _, _, files in os.walk(DATA_DIR)
@@ -144,6 +145,14 @@ def ingest_documents() -> VectorStoreIndex:
     )
     documents = reader.load_data()
     print(f"Loaded {len(documents)} document chunks from {DATA_DIR}")
+
+    # Clear existing collection to avoid duplicates on re-ingestion
+    chroma_client = chromadb.PersistentClient(path=CHROMA_DB_DIR)
+    try:
+        chroma_client.delete_collection(CHROMA_COLLECTION)
+        print("Cleared previous vector store")
+    except Exception:
+        pass  # Collection doesn't exist yet
 
     vector_store = _get_chroma_vector_store()
     storage_context = StorageContext.from_defaults(vector_store=vector_store)
