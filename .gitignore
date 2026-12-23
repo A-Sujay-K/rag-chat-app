@@ -1,8 +1,19 @@
-# Environment secrets
+# Environment secrets & credentials
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+service-account*.json
 
 # ChromaDB persistent storage
 chroma_db/
+
+# Chainlit runtime files
+.files/
 
 # Python
 __pycache__/
@@ -12,6 +23,9 @@ __pycache__/
 dist/
 build/
 *.egg
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 
 # Virtual environments
 venv/

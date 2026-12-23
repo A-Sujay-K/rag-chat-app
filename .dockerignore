@@ -1,0 +1,44 @@
+# Secrets and local environment files (NEVER bake into image)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+service-account*.json
+
+# Version control
+.git
+.gitignore
+.gitattributes
+.github
+
+# Local vector store & caches
+chroma_db/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Tests & docs (keep chainlit.md for UI welcome page)
+tests/
+README.md
+LICENSE
+render.yaml
+
+# IDE & OS metadata
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

@@ -9,13 +9,28 @@ chunks and embeds them, and stores the vectors in ChromaDB.
 Run this once after adding or updating documents in the data/ folder.
 """
 
+import logging
 import sys
 import time
+
+from config import (
+    DATA_DIR,
+    EMBEDDING_PROVIDER,
+    LLM_PROVIDER,
+    LOG_LEVEL,
+    validate_config,
+)
 from rag_engine import ingest_documents
-from config import DATA_DIR, LLM_PROVIDER, EMBEDDING_PROVIDER
+
+logger = logging.getLogger(__name__)
 
 
-def main():
+def main() -> None:
+    logging.basicConfig(
+        level=getattr(logging, LOG_LEVEL, logging.INFO),
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+    )
+
     print("=" * 60)
     print("  RAG Document Ingestion Pipeline")
     print("=" * 60)
@@ -28,17 +43,18 @@ def main():
     start = time.time()
 
     try:
-        index = ingest_documents()
-    except FileNotFoundError as e:
-        print(f"\nError: {e}")
+        validate_config()
+        ingest_documents()
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"\nError: {exc}", file=sys.stderr)
         sys.exit(1)
-    except Exception as e:
-        print(f"\nError during ingestion: {e}")
-        raise
+    except Exception:
+        logger.exception("Unexpected error during ingestion.")
+        sys.exit(1)
 
     elapsed = time.time() - start
     print(f"\nCompleted in {elapsed:.1f} seconds")
-    print(f"You can now run: chainlit run app.py -w")
+    print("You can now run: chainlit run app.py -w")
 
 
 if __name__ == "__main__":

@@ -1,38 +1,39 @@
 """
 rag_engine.py — Core RAG pipeline.
 
-Handles document ingestion, vector storage, and index loading.
+Handles document ingestion, vector storage, index caching, and helper utilities.
 Supports toggling between local (Ollama + HuggingFace) and cloud (OpenAI)
 providers via config.py.
 """
 
+import hmac
+import logging
 import os
-import chromadb
+import threading
 
 from config import (
-    LLM_PROVIDER,
+    AUTO_INGEST_ON_STARTUP,
+    CHROMA_COLLECTION,
+    CHROMA_DB_DIR,
+    CHUNK_OVERLAP,
+    CHUNK_SIZE,
+    DATA_DIR,
     EMBEDDING_PROVIDER,
-    OPENAI_API_KEY,
-    OPENAI_MODEL,
-    OPENAI_EMBEDDING_MODEL,
+    GEMINI_EMBEDDING_MODEL,
+    GEMINI_MODEL,
+    GOOGLE_API_KEY,
+    HF_EMBEDDING_MODEL,
+    LLM_PROVIDER,
     OLLAMA_BASE_URL,
     OLLAMA_MODEL,
-    HF_EMBEDDING_MODEL,
-    CHUNK_SIZE,
-    CHUNK_OVERLAP,
-    DATA_DIR,
-    CHROMA_DB_DIR,
-    CHROMA_COLLECTION,
+    OLLAMA_REQUEST_TIMEOUT,
+    OPENAI_API_KEY,
+    OPENAI_EMBEDDING_MODEL,
+    OPENAI_MODEL,
+    validate_config,
 )
 
-from llama_index.core import (
-    VectorStoreIndex,
-    SimpleDirectoryReader,
-    StorageContext,
-    Settings,
-)
-from llama_index.vector_stores.chroma import ChromaVectorStore
-
+logger = logging.getLogger(__name__)
 
 # ── Supported file extensions ─────────────────────────────────────
 SUPPORTED_EXTENSIONS = [
@@ -46,75 +47,210 @@ SUPPORTED_EXTENSIONS = [
     ".html", ".css", ".scss", ".xml", ".json", ".yaml", ".yml",
     ".toml", ".ini", ".cfg", ".sh", ".bat", ".ps1",
 ]
+SUPPORTED_EXTENSIONS_SET = frozenset(SUPPORTED_EXTENSIONS)
+
+# Explicit sensitive file patterns excluded even inside DATA_DIR
+SENSITIVE_FILE_EXCLUDES = [
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "credentials.json",
+    "service-account*.json",
+]
+
+_index_lock = threading.Lock()
+_cached_index = None
+_settings_configured = False
+
+
+def is_supported_file(filename: str) -> bool:
+    """Return True if filename has a supported extension (case-insensitive)."""
+    _, ext = os.path.splitext(filename)
+    return ext.lower() in SUPPORTED_EXTENSIONS_SET
+
+
+def extract_safe_source_name(
+    metadata: dict | None,
+    chunk_index: int,
+    seen_names: set[str] | None = None,
+) -> str:
+    """
+    Build a safe, unique source display label without exposing server paths.
+    """
+    meta = metadata or {}
+    raw_name = str(meta.get("file_name") or f"Chunk {chunk_index + 1}").strip()
+    safe_name = os.path.basename(raw_name.replace("\\", "/")) or f"Chunk {chunk_index + 1}"
+
+    page_label = str(meta.get("page_label") or "").strip()
+    label = f"{safe_name} (p. {page_label})" if page_label else safe_name
+
+    if seen_names is not None:
+        if label in seen_names:
+            label = f"{label} [{chunk_index + 1}]"
+        seen_names.add(label)
+
+    return label
+
+
+def verify_credentials(
+    username: str,
+    password: str,
+    expected_username: str,
+    expected_password: str,
+) -> bool:
+    """Constant-time credential comparison to prevent timing side-channels."""
+    if not expected_username or not expected_password:
+        return False
+    user_ok = hmac.compare_digest(
+        username.encode("utf-8"), expected_username.encode("utf-8")
+    )
+    pass_ok = hmac.compare_digest(
+        password.encode("utf-8"), expected_password.encode("utf-8")
+    )
+    return user_ok and pass_ok
 
 
 def get_llm():
     """Return the configured LLM instance."""
+    if LLM_PROVIDER == "gemini":
+        from llama_index.llms.google_genai import GoogleGenAI
+
+        if not GOOGLE_API_KEY:
+            raise ValueError(
+                "GOOGLE_API_KEY is required when LLM_PROVIDER=gemini. "
+                "Set it in your environment or .env file."
+            )
+        return GoogleGenAI(
+            model=GEMINI_MODEL,
+            api_key=GOOGLE_API_KEY,
+            temperature=0.1,
+        )
+
     if LLM_PROVIDER == "openai":
         from llama_index.llms.openai import OpenAI
 
         if not OPENAI_API_KEY:
             raise ValueError(
                 "OPENAI_API_KEY is required when LLM_PROVIDER=openai. "
-                "Set it in your .env file."
+                "Set it in your environment or .env file."
             )
         return OpenAI(
             model=OPENAI_MODEL,
             api_key=OPENAI_API_KEY,
             temperature=0.1,
         )
-    else:
+
+    if LLM_PROVIDER == "ollama":
         from llama_index.llms.ollama import Ollama
 
         return Ollama(
             model=OLLAMA_MODEL,
             base_url=OLLAMA_BASE_URL,
-            request_timeout=120.0,
+            request_timeout=OLLAMA_REQUEST_TIMEOUT,
         )
+
+    raise ValueError(f"Unsupported LLM_PROVIDER: '{LLM_PROVIDER}'.")
 
 
 def get_embed_model():
     """Return the configured embedding model instance."""
+    if EMBEDDING_PROVIDER == "gemini":
+        from llama_index.embeddings.google_genai import GoogleGenAIEmbedding
+
+        if not GOOGLE_API_KEY:
+            raise ValueError(
+                "GOOGLE_API_KEY is required when EMBEDDING_PROVIDER=gemini. "
+                "Set it in your environment or .env file."
+            )
+        return GoogleGenAIEmbedding(
+            model_name=GEMINI_EMBEDDING_MODEL,
+            api_key=GOOGLE_API_KEY,
+        )
+
     if EMBEDDING_PROVIDER == "openai":
         from llama_index.embeddings.openai import OpenAIEmbedding
 
         if not OPENAI_API_KEY:
             raise ValueError(
                 "OPENAI_API_KEY is required when EMBEDDING_PROVIDER=openai. "
-                "Set it in your .env file."
+                "Set it in your environment or .env file."
             )
         return OpenAIEmbedding(
             model=OPENAI_EMBEDDING_MODEL,
             api_key=OPENAI_API_KEY,
         )
-    else:
+
+    if EMBEDDING_PROVIDER == "huggingface":
         from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 
         return HuggingFaceEmbedding(model_name=HF_EMBEDDING_MODEL)
 
+    raise ValueError(f"Unsupported EMBEDDING_PROVIDER: '{EMBEDDING_PROVIDER}'.")
 
-def configure_settings():
-    """Apply the LLM and embedding model to the global LlamaIndex Settings."""
+
+def configure_settings(*, force: bool = False) -> None:
+    """Apply the LLM and embedding model to global LlamaIndex Settings."""
+    global _settings_configured
+    if _settings_configured and not force:
+        return
+
+    from llama_index.core import Settings
+
+    validate_config()
     Settings.llm = get_llm()
     Settings.embed_model = get_embed_model()
     Settings.chunk_size = CHUNK_SIZE
     Settings.chunk_overlap = CHUNK_OVERLAP
+    _settings_configured = True
+    logger.info(
+        "Configured LlamaIndex settings (llm=%s, embeddings=%s, chunk_size=%d).",
+        LLM_PROVIDER,
+        EMBEDDING_PROVIDER,
+        CHUNK_SIZE,
+    )
 
 
-def _get_chroma_vector_store() -> ChromaVectorStore:
+def _get_chroma_client():
+    """Create a persistent ChromaDB client with anonymized telemetry disabled."""
+    import chromadb
+    from chromadb.config import Settings as ChromaSettings
+
+    os.makedirs(CHROMA_DB_DIR, exist_ok=True)
+    return chromadb.PersistentClient(
+        path=CHROMA_DB_DIR,
+        settings=ChromaSettings(anonymized_telemetry=False),
+    )
+
+
+def _get_chroma_vector_store(chroma_client=None):
     """Create or connect to the persistent ChromaDB vector store."""
-    chroma_client = chromadb.PersistentClient(path=CHROMA_DB_DIR)
-    chroma_collection = chroma_client.get_or_create_collection(CHROMA_COLLECTION)
-    return ChromaVectorStore(chroma_collection=chroma_collection)
+    from llama_index.vector_stores.chroma import ChromaVectorStore
+
+    client = chroma_client or _get_chroma_client()
+    chroma_collection = client.get_or_create_collection(CHROMA_COLLECTION)
+    return ChromaVectorStore(chroma_collection=chroma_collection), chroma_collection
 
 
-def ingest_documents() -> VectorStoreIndex:
+def get_collection_count() -> int:
+    """Return the number of indexed chunks currently in ChromaDB."""
+    client = _get_chroma_client()
+    collection = client.get_or_create_collection(CHROMA_COLLECTION)
+    return collection.count()
+
+
+def ingest_documents():
     """
     Read all supported files from DATA_DIR, chunk them, embed them,
     and store the resulting vectors in ChromaDB.
 
     Returns the built VectorStoreIndex.
     """
+    global _cached_index
+    from llama_index.core import SimpleDirectoryReader, StorageContext, VectorStoreIndex
+
     configure_settings()
 
     if not os.path.isdir(DATA_DIR):
@@ -123,57 +259,106 @@ def ingest_documents() -> VectorStoreIndex:
             f"No documents found. Please add files to the '{DATA_DIR}/' folder."
         )
 
-    # Check that there are actual files in the directory
     has_files = any(
-        f
+        is_supported_file(f)
         for _, _, files in os.walk(DATA_DIR)
         for f in files
-        if any(f.endswith(ext) for ext in SUPPORTED_EXTENSIONS)
+        if not f.startswith(".")
     )
     if not has_files:
         raise FileNotFoundError(
             f"No supported files found in '{DATA_DIR}/'. "
-            f"Add PDFs, text files, code, or Word documents and try again."
+            "Add PDFs, text files, code, or Word documents and try again."
         )
 
-    print(f"Scanning '{DATA_DIR}' for documents...")
+    logger.info("Scanning '%s' for supported documents...", DATA_DIR)
 
     reader = SimpleDirectoryReader(
         input_dir=DATA_DIR,
         recursive=True,
         required_exts=SUPPORTED_EXTENSIONS,
+        exclude=SENSITIVE_FILE_EXCLUDES,
+        exclude_hidden=True,
     )
     documents = reader.load_data()
-    print(f"Loaded {len(documents)} document chunks from {DATA_DIR}")
+    if not documents:
+        raise FileNotFoundError(
+            f"No readable supported files were loaded from '{DATA_DIR}/'."
+        )
+    logger.info("Loaded %d document sections from '%s'.", len(documents), DATA_DIR)
 
-    # Clear existing collection to avoid duplicates on re-ingestion
-    chroma_client = chromadb.PersistentClient(path=CHROMA_DB_DIR)
-    try:
+    # Clear existing collection to prevent duplicates or dimension mismatches
+    chroma_client = _get_chroma_client()
+    existing_names = [
+        c if isinstance(c, str) else c.name for c in chroma_client.list_collections()
+    ]
+    if CHROMA_COLLECTION in existing_names:
         chroma_client.delete_collection(CHROMA_COLLECTION)
-        print("Cleared previous vector store")
-    except Exception:
-        pass  # Collection doesn't exist yet
+        logger.info("Cleared previous ChromaDB collection '%s'.", CHROMA_COLLECTION)
 
-    vector_store = _get_chroma_vector_store()
+    vector_store, _ = _get_chroma_vector_store(chroma_client)
     storage_context = StorageContext.from_defaults(vector_store=vector_store)
 
-    print("Embedding and indexing documents...")
+    logger.info("Embedding and indexing documents...")
     index = VectorStoreIndex.from_documents(
         documents,
         storage_context=storage_context,
         show_progress=True,
     )
 
-    print("Ingestion complete! Vector store saved to disk.")
+    with _index_lock:
+        _cached_index = index
+
+    logger.info("Ingestion complete. Vector store saved to '%s'.", CHROMA_DB_DIR)
     return index
 
 
-def load_index() -> VectorStoreIndex:
+def load_index():
     """
     Load an existing index from ChromaDB without re-ingesting documents.
-
-    Call this at query time (e.g., when the Chainlit app starts).
     """
+    from llama_index.core import VectorStoreIndex
+
     configure_settings()
-    vector_store = _get_chroma_vector_store()
+    vector_store, _ = _get_chroma_vector_store()
     return VectorStoreIndex.from_vector_store(vector_store=vector_store)
+
+
+def get_or_load_index():
+    """
+    Return the cached VectorStoreIndex, loading from ChromaDB once per process.
+
+    If AUTO_INGEST_ON_STARTUP is enabled and the collection is empty (for example,
+    on a fresh Cloud Run container), documents in DATA_DIR are ingested automatically.
+    """
+    global _cached_index
+
+    if _cached_index is not None:
+        return _cached_index
+
+    with _index_lock:
+        if _cached_index is not None:
+            return _cached_index
+
+        configure_settings()
+        count = get_collection_count()
+        if count == 0:
+            if AUTO_INGEST_ON_STARTUP:
+                logger.info(
+                    "Vector store '%s' is empty. Running automatic startup ingestion.",
+                    CHROMA_COLLECTION,
+                )
+                _cached_index = ingest_documents()
+                return _cached_index
+            raise RuntimeError(
+                f"Vector store '{CHROMA_COLLECTION}' is empty. "
+                "Run 'python ingest.py' first or enable AUTO_INGEST_ON_STARTUP=true."
+            )
+
+        logger.info(
+            "Loading existing ChromaDB collection '%s' (%d indexed chunks).",
+            CHROMA_COLLECTION,
+            count,
+        )
+        _cached_index = load_index()
+        return _cached_index

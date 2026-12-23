@@ -1,24 +1,24 @@
 # ── Core Framework ──
-llama-index-core
+llama-index-core>=0.14.0,<0.15.0
 
-# ── LLM Integrations ──
-llama-index-llms-openai
-llama-index-llms-ollama
+# ── LLM Integrations (cloud & lightweight) ──
+llama-index-llms-google-genai>=0.3.0
+llama-index-llms-openai>=0.5.0
+llama-index-llms-ollama>=0.7.0
 
-# ── Embedding Integrations ──
-llama-index-embeddings-openai
-llama-index-embeddings-huggingface
+# ── Embedding Integrations (cloud & lightweight) ──
+llama-index-embeddings-google-genai>=0.3.0
+llama-index-embeddings-openai>=0.5.0
 
 # ── Vector Store ──
-llama-index-vector-stores-chroma
-chromadb
+llama-index-vector-stores-chroma>=0.5.0
+chromadb>=1.5.0,<2.0.0
 
 # ── File Readers ──
-llama-index-readers-file
+llama-index-readers-file>=0.5.0
 
-# ── Chat UI ──
-chainlit
+# ── Chat UI (2.12.0+ patches critical MCP/SSRF/session CVEs) ──
+chainlit>=2.12.0,<3.0.0
 
 # ── Utilities ──
-python-dotenv
-sentence-transformers
+python-dotenv>=1.0.0

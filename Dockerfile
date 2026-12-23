@@ -1,25 +1,46 @@
 FROM python:3.11-slim
 
-# Set working directory
+ARG INSTALL_LOCAL_EMBEDDINGS=false
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    ANONYMIZED_TELEMETRY=False \
+    PORT=8080
+
 WORKDIR /app
 
-# Install system dependencies for PDF parsing
-RUN apt-get update && apt-get install -y \
+# Install minimal build dependencies for native Python wheels
+RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements first (Docker layer caching)
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Install lightweight cloud deps by default (fits Render's 512 MB free tier).
+# Set --build-arg INSTALL_LOCAL_EMBEDDINGS=true for local HuggingFace embeddings.
+COPY requirements.txt requirements-local.txt ./
+RUN if [ "$INSTALL_LOCAL_EMBEDDINGS" = "true" ]; then \
+        pip install --no-cache-dir -r requirements-local.txt; \
+    else \
+        pip install --no-cache-dir -r requirements.txt; \
+    fi
 
-# Copy the rest of the application
-COPY . .
+# Create a non-root user for runtime security
+RUN groupadd --gid 10001 appgroup \
+    && useradd --uid 10001 --gid appgroup --shell /usr/sbin/nologin --create-home appuser
 
-# Create data directory if it doesn't exist
-RUN mkdir -p /app/data /app/chroma_db
+# Copy application source with non-root ownership
+COPY --chown=appuser:appgroup . .
 
-# Expose Chainlit's default port
-EXPOSE 8000
+# Ensure writable data and vector-store directories exist
+RUN mkdir -p /app/data /app/chroma_db \
+    && chown -R appuser:appgroup /app/data /app/chroma_db
 
-# Run Chainlit
-CMD ["chainlit", "run", "app.py", "--host", "0.0.0.0", "--port", "8000"]
+USER appuser
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD python -c "import os, urllib.request; port = os.environ.get('PORT', '8080'); urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=4)" || exit 1
+
+# Run Chainlit in headless mode listening on platform-injected $PORT
+CMD ["sh", "-c", "exec chainlit run app.py --host 0.0.0.0 --port ${PORT:-8080} --headless"]

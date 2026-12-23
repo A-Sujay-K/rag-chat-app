@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: rag-chat-app
+    runtime: docker
+    plan: free
+    region: oregon
+    branch: main
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: EMBEDDING_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GEMINI_EMBEDDING_MODEL
+        value: gemini-embedding-001
+      - key: AUTO_INGEST_ON_STARTUP
+        value: "true"
+      - key: MAX_MESSAGE_LENGTH
+        value: "4000"
+      - key: SIMILARITY_TOP_K
+        value: "3"
+      - key: LOG_LEVEL
+        value: INFO
+      # Render prompts you securely for this secret during Blueprint creation
+      # (never stored in Git). Get a free key at https://aistudio.google.com/app/apikey
+      - key: GOOGLE_API_KEY
+        sync: false

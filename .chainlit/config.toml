@@ -1,0 +1,49 @@
+[project]
+# List of environment variables to be provided by each user to use the app.
+user_env = []
+
+# Duration (in seconds) during which the session is saved when the connection is lost.
+session_timeout = 1800
+
+# Duration (in seconds) of the user session expiry.
+user_session_timeout = 86400
+
+# Enable third party caching.
+cache = false
+
+# Authorized origins (CORS). Restrict to your production domain(s) when embedding or using custom domains.
+allow_origins = ["*"]
+
+[features]
+# Process and display raw HTML in messages (keep false to prevent XSS).
+unsafe_allow_html = false
+
+# Process and display mathematical expressions.
+latex = false
+
+# Allow users to edit sent messages.
+edit_message = true
+
+# Disable unauthenticated arbitrary file uploads into the server.
+[features.spontaneous_file_upload]
+enabled = false
+
+# Disable Model Context Protocol (MCP) endpoints (mitigates CVE-2026-45018 / CVE-2026-45019).
+[features.mcp]
+enabled = false
+
+[UI]
+# Name of the application and assistant shown in the browser header and tab.
+name = "RAG Document Assistant"
+
+# Show chainlit.md welcome page when no conversation is active.
+show_readme_as_default = true
+
+# Hide internal chain-of-thought steps from end users.
+cot = "hidden"
+
+# Collapse long step content by default.
+default_collapse_content = true
+
+[meta]
+generated_by = "2.12.0"

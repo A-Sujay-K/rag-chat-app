@@ -1,0 +1,5 @@
+# Optional heavy dependencies for local CPU embeddings (PyTorch / sentence-transformers).
+# Kept separate so free cloud containers (e.g., Render 512 MB RAM) stay lean and avoid OOM.
+-r requirements.txt
+llama-index-embeddings-huggingface>=0.6.0
+sentence-transformers>=3.0.0
