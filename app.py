@@ -36,8 +36,10 @@ from config import (
 from rag_engine import (
     build_session_index,
     extract_safe_source_name,
+    get_gemini_model_candidates,
     get_llm,
     get_or_load_index,
+    is_retryable_llm_error,
     load_uploaded_documents,
     validate_uploaded_file,
     verify_credentials,
@@ -64,9 +66,14 @@ SYSTEM_PROMPT = (
 )
 
 
-def _classify_chat_error(exc: Exception) -> str:
+def classify_chat_error(exc: Exception) -> str:
     """Return a safe, user-friendly message without leaking secrets or paths."""
     err = str(exc).lower()
+    if any(k in err for k in ("503", "unavailable", "high demand", "overloaded")):
+        return (
+            "The AI model is temporarily experiencing high demand (503). "
+            "Please wait a few seconds and try again."
+        )
     if any(k in err for k in ("429", "resource_exhausted", "rate limit", "quota")):
         return (
             "Rate limit reached on the AI provider. "
@@ -90,15 +97,18 @@ def _classify_chat_error(exc: Exception) -> str:
     )
 
 
-def _create_chat_engine(index):
+def _create_chat_engine(index, model_override: str | None = None, chat_history=None):
     """Build a conversational streaming RAG chat engine bound to the active loop."""
-    return index.as_chat_engine(
-        chat_mode="context",
-        llm=get_llm(),
-        streaming=True,
-        similarity_top_k=SIMILARITY_TOP_K,
-        system_prompt=SYSTEM_PROMPT,
-    )
+    kwargs = {
+        "chat_mode": "context",
+        "llm": get_llm(model_override=model_override),
+        "streaming": True,
+        "similarity_top_k": SIMILARITY_TOP_K,
+        "system_prompt": SYSTEM_PROMPT,
+    }
+    if chat_history:
+        kwargs["chat_history"] = list(chat_history)
+    return index.as_chat_engine(**kwargs)
 
 
 if AUTH_ENABLED:
@@ -168,6 +178,7 @@ async def on_chat_start():
         return
 
     chat_engine = _create_chat_engine(index)
+    cl.user_session.set("active_index", index)
     cl.user_session.set("chat_engine", chat_engine)
 
     status_msg.content = (
@@ -237,6 +248,7 @@ async def _handle_uploaded_files(elements: list) -> bool:
             timeout=STARTUP_TIMEOUT_SECONDS,
         )
         cl.user_session.set("session_docs", combined_docs)
+        cl.user_session.set("active_index", session_index)
         cl.user_session.set("chat_engine", _create_chat_engine(session_index))
 
         uploaded_names = cl.user_session.get("uploaded_names") or []
@@ -305,55 +317,101 @@ async def on_message(message: cl.Message):
         ).send()
         return
 
+    active_index = cl.user_session.get("active_index")
+    model_candidates = (
+        get_gemini_model_candidates() if LLM_PROVIDER == "gemini" else [None]
+    )
+
     msg = cl.Message(content="")
     await msg.send()
 
-    try:
-        streaming_response = await chat_engine.astream_chat(user_text)
-
+    last_exc: Exception | None = None
+    for attempt_idx, model_name in enumerate(model_candidates):
         full_response = ""
-        async for token in streaming_response.async_response_gen():
-            full_response += token
-            await msg.stream_token(token)
-
-        if not full_response.strip():
-            msg.content = (
-                "I couldn't generate a response from the available documents. "
-                "Please try rephrasing your question."
-            )
-
-        # ── Source Attribution ────────────────────────────────────
-        source_nodes = getattr(streaming_response, "source_nodes", None) or []
-        if source_nodes:
-            text_elements = []
-            source_labels = []
-            seen_names: set[str] = set()
-
-            for i, node in enumerate(source_nodes):
-                metadata = node.node.metadata or {}
-                source_name = extract_safe_source_name(metadata, i, seen_names)
-                score = getattr(node, "score", None)
-                label = (
-                    f"{source_name} ({score * 100:.0f}% match)"
-                    if isinstance(score, (int, float))
-                    else source_name
+        try:
+            current_engine = chat_engine
+            if attempt_idx > 0:
+                if active_index is None:
+                    break
+                logger.warning(
+                    "Retrying chat with fallback model '%s' after transient error.",
+                    model_name,
+                )
+                prior_history = getattr(chat_engine, "chat_history", None)
+                current_engine = _create_chat_engine(
+                    active_index,
+                    model_override=model_name,
+                    chat_history=prior_history,
                 )
 
-                text_elements.append(
-                    cl.Text(
-                        content=node.node.get_content(),
-                        name=source_name,
-                        display="side",
+            streaming_response = await current_engine.astream_chat(user_text)
+
+            async for token in streaming_response.async_response_gen():
+                if not token:
+                    continue
+                full_response += token
+                await msg.stream_token(token)
+
+            if attempt_idx > 0:
+                cl.user_session.set("chat_engine", current_engine)
+
+            if not full_response.strip():
+                msg.content = (
+                    "I couldn't generate a response from the available documents. "
+                    "Please try rephrasing your question."
+                )
+
+            # ── Source Attribution ────────────────────────────────────
+            source_nodes = getattr(streaming_response, "source_nodes", None) or []
+            if source_nodes:
+                text_elements = []
+                source_labels = []
+                seen_names: set[str] = set()
+
+                for i, node in enumerate(source_nodes):
+                    metadata = node.node.metadata or {}
+                    source_name = extract_safe_source_name(metadata, i, seen_names)
+                    score = getattr(node, "score", None)
+                    label = (
+                        f"{source_name} ({score * 100:.0f}% match)"
+                        if isinstance(score, (int, float))
+                        else source_name
                     )
+
+                    text_elements.append(
+                        cl.Text(
+                            content=node.node.get_content(),
+                            name=source_name,
+                            display="side",
+                        )
+                    )
+                    source_labels.append(label)
+
+                msg.elements = text_elements
+                msg.content += "\n\n---\n**Sources:** " + " · ".join(source_labels)
+
+            await msg.update()
+            return
+
+        except Exception as exc:
+            last_exc = exc
+            can_retry = (
+                not full_response
+                and attempt_idx + 1 < len(model_candidates)
+                and is_retryable_llm_error(exc)
+            )
+            if can_retry:
+                logger.warning(
+                    "Model '%s' failed with retryable error (%s); trying next fallback.",
+                    model_name,
+                    type(exc).__name__,
                 )
-                source_labels.append(label)
+                await asyncio.sleep(0.8)
+                continue
+            logger.exception("Error while handling chat message.")
+            break
 
-            msg.elements = text_elements
-            msg.content += "\n\n---\n**Sources:** " + " · ".join(source_labels)
-
-        await msg.update()
-
-    except Exception as exc:
-        logger.exception("Error while handling chat message.")
-        msg.content = _classify_chat_error(exc)
-        await msg.update()
+    msg.content = classify_chat_error(last_exc) if last_exc else (
+        "Sorry, something went wrong while generating your response."
+    )
+    await msg.update()

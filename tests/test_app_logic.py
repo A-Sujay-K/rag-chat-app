@@ -13,6 +13,8 @@ import rag_engine
 from config import validate_config
 from rag_engine import (
     extract_safe_source_name,
+    get_gemini_model_candidates,
+    is_retryable_llm_error,
     is_supported_file,
     sanitize_filename,
     validate_uploaded_file,
@@ -182,3 +184,15 @@ class TestRagHelpers:
             rag_engine._index_lock.release()
         finally:
             rag_engine._index_lock.release()
+
+    def test_gemini_model_candidates_deduplicated(self):
+        assert get_gemini_model_candidates(
+            primary="gemini-flash-latest",
+            fallbacks=["gemini-flash-latest", "gemini-flash-lite-latest", ""],
+        ) == ["gemini-flash-latest", "gemini-flash-lite-latest"]
+
+    def test_is_retryable_llm_error(self):
+        assert is_retryable_llm_error(Exception("503 Service Unavailable")) is True
+        assert is_retryable_llm_error(Exception("429 RESOURCE_EXHAUSTED")) is True
+        assert is_retryable_llm_error(Exception("404 NOT_FOUND")) is True
+        assert is_retryable_llm_error(Exception("401 Invalid API key")) is False

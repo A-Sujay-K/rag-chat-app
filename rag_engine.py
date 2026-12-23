@@ -20,6 +20,7 @@ from config import (
     DATA_DIR,
     EMBEDDING_PROVIDER,
     GEMINI_EMBEDDING_MODEL,
+    GEMINI_FALLBACK_MODELS,
     GEMINI_MODEL,
     GOOGLE_API_KEY,
     HF_EMBEDDING_MODEL,
@@ -155,7 +156,41 @@ def verify_credentials(
     return user_ok and pass_ok
 
 
-def get_llm():
+def get_gemini_model_candidates(
+    primary: str = GEMINI_MODEL,
+    fallbacks: list[str] | None = None,
+) -> list[str]:
+    """Return an ordered, deduplicated list of Gemini models to try."""
+    fb = GEMINI_FALLBACK_MODELS if fallbacks is None else fallbacks
+    candidates: list[str] = []
+    for model_name in [primary, *fb]:
+        cleaned = (model_name or "").strip()
+        if cleaned and cleaned not in candidates:
+            candidates.append(cleaned)
+    return candidates
+
+
+def is_retryable_llm_error(exc: Exception) -> bool:
+    """Return True for transient overload/availability errors worth retrying/falling back."""
+    err = str(exc).lower()
+    return any(
+        marker in err
+        for marker in (
+            "503",
+            "unavailable",
+            "high demand",
+            "overloaded",
+            "429",
+            "resource_exhausted",
+            "rate limit",
+            "404",
+            "not_found",
+            "not found",
+        )
+    )
+
+
+def get_llm(model_override: str | None = None):
     """Return the configured LLM instance."""
     if LLM_PROVIDER == "gemini":
         from llama_index.llms.google_genai import GoogleGenAI
@@ -166,7 +201,7 @@ def get_llm():
                 "Set it in your environment or .env file."
             )
         return GoogleGenAI(
-            model=GEMINI_MODEL,
+            model=model_override or GEMINI_MODEL,
             api_key=GOOGLE_API_KEY,
             temperature=0.1,
         )
