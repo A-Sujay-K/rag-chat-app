@@ -31,9 +31,9 @@ RUN groupadd --gid 10001 appgroup \
 # Copy application source with non-root ownership
 COPY --chown=appuser:appgroup . .
 
-# Ensure writable data and vector-store directories exist
-RUN mkdir -p /app/data /app/chroma_db \
-    && chown -R appuser:appgroup /app/data /app/chroma_db
+# Ensure writable runtime directories exist and grant non-root ownership of /app
+RUN mkdir -p /app/data /app/chroma_db /app/.files \
+    && chown -R appuser:appgroup /app
 
 USER appuser
 
