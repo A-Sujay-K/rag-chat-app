@@ -61,7 +61,8 @@ SENSITIVE_FILE_EXCLUDES = [
     "service-account*.json",
 ]
 
-_index_lock = threading.Lock()
+# Re-entrant lock so get_or_load_index() can safely invoke ingest_documents()
+_index_lock = threading.RLock()
 _cached_index = None
 _settings_configured = False
 
@@ -70,6 +71,47 @@ def is_supported_file(filename: str) -> bool:
     """Return True if filename has a supported extension (case-insensitive)."""
     _, ext = os.path.splitext(filename)
     return ext.lower() in SUPPORTED_EXTENSIONS_SET
+
+
+def sanitize_filename(filename: str) -> str:
+    """Strip any directory components from an uploaded or metadata filename."""
+    return os.path.basename((filename or "").replace("\\", "/")).strip()
+
+
+def validate_uploaded_file(
+    filename: str,
+    file_path: str | None,
+    max_size_mb: int = 10,
+) -> tuple[bool, str]:
+    """
+    Validate an uploaded file before indexing.
+
+    Returns (is_valid, sanitized_name_or_error_message).
+    """
+    safe_name = sanitize_filename(filename)
+    if not safe_name or safe_name.startswith("."):
+        return False, "Hidden or unnamed files are not allowed."
+
+    lowered = safe_name.lower()
+    if lowered in {".env", "credentials.json"} or lowered.endswith(
+        (".pem", ".key", ".p12", ".pfx")
+    ):
+        return False, f"'{safe_name}' is not allowed for security reasons."
+
+    if not is_supported_file(safe_name):
+        return False, f"Unsupported file type for '{safe_name}'."
+
+    if not file_path or not os.path.isfile(file_path):
+        return False, f"Could not access uploaded file '{safe_name}'."
+
+    size_bytes = os.path.getsize(file_path)
+    max_bytes = max_size_mb * 1024 * 1024
+    if size_bytes == 0:
+        return False, f"'{safe_name}' is empty."
+    if size_bytes > max_bytes:
+        return False, f"'{safe_name}' exceeds the {max_size_mb} MB limit."
+
+    return True, safe_name
 
 
 def extract_safe_source_name(
@@ -303,7 +345,7 @@ def ingest_documents():
     index = VectorStoreIndex.from_documents(
         documents,
         storage_context=storage_context,
-        show_progress=True,
+        show_progress=False,
     )
 
     with _index_lock:
@@ -311,6 +353,40 @@ def ingest_documents():
 
     logger.info("Ingestion complete. Vector store saved to '%s'.", CHROMA_DB_DIR)
     return index
+
+
+def load_uploaded_documents(file_entries: list[tuple[str, str]]):
+    """
+    Load user-uploaded files into LlamaIndex Document objects with sanitized names.
+
+    Each entry is (sanitized_display_name, temporary_file_path).
+    """
+    from llama_index.core import SimpleDirectoryReader
+
+    all_docs = []
+    for display_name, file_path in file_entries:
+        reader = SimpleDirectoryReader(input_files=[file_path])
+        docs = reader.load_data()
+        for doc in docs:
+            doc.metadata = dict(doc.metadata or {})
+            doc.metadata["file_name"] = display_name
+            # Drop server temporary paths so they never leak into citations
+            doc.metadata.pop("file_path", None)
+        all_docs.extend(docs)
+    return all_docs
+
+
+def build_session_index(documents):
+    """
+    Build an isolated in-memory VectorStoreIndex for a single user's uploaded docs.
+
+    Keeps user uploads strictly scoped to their session (zero cross-user leakage
+    and no writes to the shared ChromaDB collection).
+    """
+    from llama_index.core import VectorStoreIndex
+
+    configure_settings()
+    return VectorStoreIndex.from_documents(documents, show_progress=False)
 
 
 def load_index():

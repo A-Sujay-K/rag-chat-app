@@ -9,10 +9,13 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import rag_engine
 from config import validate_config
 from rag_engine import (
     extract_safe_source_name,
     is_supported_file,
+    sanitize_filename,
+    validate_uploaded_file,
     verify_credentials,
 )
 
@@ -142,3 +145,40 @@ class TestRagHelpers:
         assert verify_credentials("alice", "wrong", "alice", "s3cr3t") is False
         assert verify_credentials("bob", "s3cr3t", "alice", "s3cr3t") is False
         assert verify_credentials("", "", "", "") is False
+
+    def test_sanitize_filename(self):
+        assert sanitize_filename("../../etc/passwd") == "passwd"
+        assert sanitize_filename(r"C:\Users\me\notes.pdf") == "notes.pdf"
+
+    def test_validate_uploaded_file(self, tmp_path):
+        good = tmp_path / "notes.txt"
+        good.write_text("hello world", encoding="utf-8")
+        assert validate_uploaded_file("notes.txt", str(good), max_size_mb=10) == (
+            True,
+            "notes.txt",
+        )
+        assert validate_uploaded_file(
+            r"..\..\notes.txt", str(good), max_size_mb=10
+        ) == (True, "notes.txt")
+
+        ok, msg = validate_uploaded_file(".env", str(good), max_size_mb=10)
+        assert ok is False and "not allowed" in msg.lower()
+
+        ok, msg = validate_uploaded_file("malware.exe", str(good), max_size_mb=10)
+        assert ok is False and "unsupported" in msg.lower()
+
+        empty = tmp_path / "empty.txt"
+        empty.write_text("", encoding="utf-8")
+        ok, msg = validate_uploaded_file("empty.txt", str(empty), max_size_mb=10)
+        assert ok is False and "empty" in msg.lower()
+
+    def test_index_lock_is_reentrant_no_deadlock(self):
+        acquired = rag_engine._index_lock.acquire(timeout=1)
+        assert acquired is True
+        try:
+            # Must succeed without deadlocking when nested (get_or_load_index -> ingest_documents)
+            nested = rag_engine._index_lock.acquire(timeout=1)
+            assert nested is True
+            rag_engine._index_lock.release()
+        finally:
+            rag_engine._index_lock.release()

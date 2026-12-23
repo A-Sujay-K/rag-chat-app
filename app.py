@@ -6,6 +6,7 @@ Run locally with:
 
 Features:
     - Streaming token-by-token responses
+    - Per-session document uploads (isolated in-memory indexing)
     - Source document attribution with side panels & relevance scores
     - Conversational memory (isolated per user session)
     - Cached index loading + automatic first-boot ingestion for cloud containers
@@ -26,12 +27,18 @@ from config import (
     LLM_PROVIDER,
     LOG_LEVEL,
     MAX_MESSAGE_LENGTH,
+    MAX_UPLOAD_FILES,
+    MAX_UPLOAD_MB,
     SIMILARITY_TOP_K,
+    STARTUP_TIMEOUT_SECONDS,
     validate_config,
 )
 from rag_engine import (
+    build_session_index,
     extract_safe_source_name,
     get_or_load_index,
+    load_uploaded_documents,
+    validate_uploaded_file,
     verify_credentials,
 )
 
@@ -54,6 +61,17 @@ SYSTEM_PROMPT = (
     "'I don't have enough information in the provided documents to answer that question.' "
     "Cite the relevant document name when referencing information."
 )
+
+
+def _create_chat_engine(index):
+    """Build a conversational streaming RAG chat engine from an index."""
+    return index.as_chat_engine(
+        chat_mode="context",
+        streaming=True,
+        similarity_top_k=SIMILARITY_TOP_K,
+        system_prompt=SYSTEM_PROMPT,
+    )
+
 
 if AUTH_ENABLED:
 
@@ -91,42 +109,152 @@ async def on_chat_start():
     status_msg = cl.Message(content="Preparing the knowledge base…")
     await status_msg.send()
 
+    cl.user_session.set("session_docs", [])
+    cl.user_session.set("uploaded_names", [])
+
     try:
-        index = await asyncio.to_thread(get_or_load_index)
+        index = await asyncio.wait_for(
+            asyncio.to_thread(get_or_load_index),
+            timeout=STARTUP_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        logger.error(
+            "Timed out after %ds while initializing knowledge base.",
+            STARTUP_TIMEOUT_SECONDS,
+        )
+        status_msg.content = (
+            "**The knowledge base took too long to initialize.**\n\n"
+            "You can still upload a document using the **paperclip button** below, "
+            "or refresh the page to retry."
+        )
+        await status_msg.update()
+        return
     except Exception:
         logger.exception("Failed to initialize knowledge base.")
         status_msg.content = (
-            "**Unable to load the knowledge base right now.**\n\n"
-            "Please check that documents exist in the `data/` folder, the vector store "
-            "is initialized, and the server provider configuration is valid."
+            "**Unable to load the default knowledge base right now.**\n\n"
+            "You can still upload a document using the **paperclip button** below, "
+            "or verify the server API key and provider settings."
         )
         await status_msg.update()
         return
 
-    chat_engine = index.as_chat_engine(
-        chat_mode="context",
-        streaming=True,
-        similarity_top_k=SIMILARITY_TOP_K,
-        system_prompt=SYSTEM_PROMPT,
-    )
-
-    # Persist per-session so each user gets an isolated conversation history
+    chat_engine = _create_chat_engine(index)
     cl.user_session.set("chat_engine", chat_engine)
 
     status_msg.content = (
-        "**Ready!** Ask me anything about the indexed documents.\n\n"
+        "**Ready!** Ask a question about the default documents, or click the "
+        "**paperclip icon** in the message box to upload your own files "
+        f"(PDF, DOCX, TXT, MD, CSV, or code — up to {MAX_UPLOAD_FILES} files, {MAX_UPLOAD_MB} MB each).\n\n"
         f"*Active configuration: `{LLM_PROVIDER}` LLM · `{EMBEDDING_PROVIDER}` embeddings*"
     )
     await status_msg.update()
 
 
+async def _handle_uploaded_files(elements: list) -> bool:
+    """
+    Validate and index uploaded files into an isolated per-session index.
+
+    Returns True if at least one file was indexed successfully.
+    """
+    if len(elements) > MAX_UPLOAD_FILES:
+        await cl.Message(
+            content=(
+                f"You attached {len(elements)} files. "
+                f"Please upload at most {MAX_UPLOAD_FILES} files at a time."
+            )
+        ).send()
+        return False
+
+    valid_entries: list[tuple[str, str]] = []
+    errors: list[str] = []
+
+    for el in elements:
+        name = getattr(el, "name", "") or ""
+        path = getattr(el, "path", None)
+        ok, result = validate_uploaded_file(name, path, max_size_mb=MAX_UPLOAD_MB)
+        if ok:
+            valid_entries.append((result, path))
+        else:
+            errors.append(result)
+
+    if errors:
+        await cl.Message(
+            content="**Some files could not be accepted:**\n- " + "\n- ".join(errors)
+        ).send()
+
+    if not valid_entries:
+        return False
+
+    upload_status = cl.Message(
+        content=f"Indexing {len(valid_entries)} uploaded document(s)…"
+    )
+    await upload_status.send()
+
+    try:
+        new_docs = await asyncio.to_thread(load_uploaded_documents, valid_entries)
+        if not new_docs:
+            upload_status.content = (
+                "No readable text was found in the uploaded file(s)."
+            )
+            await upload_status.update()
+            return False
+
+        existing_docs = cl.user_session.get("session_docs") or []
+        combined_docs = existing_docs + new_docs
+
+        session_index = await asyncio.wait_for(
+            asyncio.to_thread(build_session_index, combined_docs),
+            timeout=STARTUP_TIMEOUT_SECONDS,
+        )
+        cl.user_session.set("session_docs", combined_docs)
+        cl.user_session.set("chat_engine", _create_chat_engine(session_index))
+
+        uploaded_names = cl.user_session.get("uploaded_names") or []
+        for display_name, _ in valid_entries:
+            if display_name not in uploaded_names:
+                uploaded_names.append(display_name)
+        cl.user_session.set("uploaded_names", uploaded_names)
+
+        upload_status.content = (
+            f"**Indexed {len(valid_entries)} file(s) privately for this session:** "
+            + ", ".join(f"`{name}`" for name, _ in valid_entries)
+            + "\n\nAsk me anything about your uploaded documents!"
+        )
+        await upload_status.update()
+        return True
+
+    except TimeoutError:
+        logger.error("Timed out while indexing uploaded documents.")
+        upload_status.content = (
+            "Indexing took too long. Please try a smaller document or retry."
+        )
+        await upload_status.update()
+        return False
+    except Exception:
+        logger.exception("Failed to index uploaded documents.")
+        upload_status.content = (
+            "Sorry, something went wrong while processing your uploaded file(s). "
+            "Please check the file format and try again."
+        )
+        await upload_status.update()
+        return False
+
+
 @cl.on_message
 async def on_message(message: cl.Message):
-    """Validate input, stream response tokens, and attach source references."""
+    """Handle optional file uploads, validate input, stream response, and attach sources."""
+    if message.elements:
+        await _handle_uploaded_files(message.elements)
+
     user_text = (message.content or "").strip()
 
+    # If the user only attached files without typing a question, we're done
     if not user_text:
-        await cl.Message(content="Please enter a question about your documents.").send()
+        if not message.elements:
+            await cl.Message(
+                content="Please enter a question or attach a document to get started."
+            ).send()
         return
 
     if len(user_text) > MAX_MESSAGE_LENGTH:
@@ -141,7 +269,10 @@ async def on_message(message: cl.Message):
     chat_engine = cl.user_session.get("chat_engine")
     if chat_engine is None:
         await cl.Message(
-            content="The chat session is not initialized. Please refresh the page to start again."
+            content=(
+                "No documents are loaded yet. Please attach a file using the "
+                "**paperclip icon** below or refresh the page to retry."
+            )
         ).send()
         return
 

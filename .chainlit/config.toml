@@ -24,9 +24,12 @@ latex = false
 # Allow users to edit sent messages.
 edit_message = true
 
-# Disable unauthenticated arbitrary file uploads into the server.
+# Enable scoped per-session document uploads (enforced on server as well).
 [features.spontaneous_file_upload]
-enabled = false
+enabled = true
+accept = { "application/pdf" = [".pdf"], "text/plain" = [".txt", ".md", ".csv", ".rtf", ".py", ".js", ".ts", ".json", ".yaml", ".yml"], "application/vnd.openxmlformats-officedocument.wordprocessingml.document" = [".docx"] }
+max_files = 5
+max_size_mb = 10
 
 # Disable Model Context Protocol (MCP) endpoints (mitigates CVE-2026-45018 / CVE-2026-45019).
 [features.mcp]

@@ -77,6 +77,9 @@ SIMILARITY_TOP_K: int = _get_int("SIMILARITY_TOP_K", 3)
 
 # ── Runtime & Safety Limits ──────────────────────────────────────
 MAX_MESSAGE_LENGTH: int = _get_int("MAX_MESSAGE_LENGTH", 4000)
+MAX_UPLOAD_FILES: int = _get_int("MAX_UPLOAD_FILES", 5)
+MAX_UPLOAD_MB: int = _get_int("MAX_UPLOAD_MB", 10)
+STARTUP_TIMEOUT_SECONDS: int = _get_int("STARTUP_TIMEOUT_SECONDS", 90)
 AUTO_INGEST_ON_STARTUP: bool = _get_bool("AUTO_INGEST_ON_STARTUP", True)
 LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").upper().strip()
 
@@ -104,6 +107,9 @@ def validate_config(
     chunk_overlap: int = CHUNK_OVERLAP,
     similarity_top_k: int = SIMILARITY_TOP_K,
     max_message_length: int = MAX_MESSAGE_LENGTH,
+    max_upload_files: int = MAX_UPLOAD_FILES,
+    max_upload_mb: int = MAX_UPLOAD_MB,
+    startup_timeout_seconds: int = STARTUP_TIMEOUT_SECONDS,
     chroma_collection: str = CHROMA_COLLECTION,
     log_level: str = LOG_LEVEL,
     auth_username: str = AUTH_USERNAME,
@@ -157,6 +163,18 @@ def validate_config(
     if max_message_length < 1:
         raise ValueError(
             f"MAX_MESSAGE_LENGTH must be positive, got {max_message_length}."
+        )
+    if max_upload_files < 1 or max_upload_files > 20:
+        raise ValueError(
+            f"MAX_UPLOAD_FILES must be between 1 and 20, got {max_upload_files}."
+        )
+    if max_upload_mb < 1 or max_upload_mb > 100:
+        raise ValueError(
+            f"MAX_UPLOAD_MB must be between 1 and 100, got {max_upload_mb}."
+        )
+    if startup_timeout_seconds < 5:
+        raise ValueError(
+            f"STARTUP_TIMEOUT_SECONDS must be >= 5, got {startup_timeout_seconds}."
         )
 
     if not COLLECTION_NAME_RE.match(chroma_collection):
