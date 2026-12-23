@@ -14,7 +14,7 @@ services:
       - key: EMBEDDING_PROVIDER
         value: gemini
       - key: GEMINI_MODEL
-        value: gemini-2.5-flash
+        value: gemini-flash-latest
       - key: GEMINI_EMBEDDING_MODEL
         value: gemini-embedding-001
       - key: AUTO_INGEST_ON_STARTUP

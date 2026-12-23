@@ -36,6 +36,7 @@ from config import (
 from rag_engine import (
     build_session_index,
     extract_safe_source_name,
+    get_llm,
     get_or_load_index,
     load_uploaded_documents,
     validate_uploaded_file,
@@ -63,10 +64,37 @@ SYSTEM_PROMPT = (
 )
 
 
+def _classify_chat_error(exc: Exception) -> str:
+    """Return a safe, user-friendly message without leaking secrets or paths."""
+    err = str(exc).lower()
+    if any(k in err for k in ("429", "resource_exhausted", "rate limit", "quota")):
+        return (
+            "Rate limit reached on the AI provider. "
+            "Please wait a few seconds and try again."
+        )
+    if any(k in err for k in ("404", "not_found", "not found", "model is not")):
+        return (
+            "The configured AI model is currently unavailable. "
+            "Check `GEMINI_MODEL` in your environment settings (e.g., `gemini-flash-latest`)."
+        )
+    if any(k in err for k in ("401", "403", "api_key", "api key", "permission_denied")):
+        return (
+            "AI provider authentication failed. "
+            "Please verify your API key in the server environment settings."
+        )
+    if "timeout" in err or "timed out" in err:
+        return "The AI provider timed out. Please try again."
+    return (
+        "Sorry, something went wrong while generating your response. "
+        "Please try again in a moment."
+    )
+
+
 def _create_chat_engine(index):
-    """Build a conversational streaming RAG chat engine from an index."""
+    """Build a conversational streaming RAG chat engine bound to the active loop."""
     return index.as_chat_engine(
         chat_mode="context",
+        llm=get_llm(),
         streaming=True,
         similarity_top_k=SIMILARITY_TOP_K,
         system_prompt=SYSTEM_PROMPT,
@@ -193,9 +221,10 @@ async def _handle_uploaded_files(elements: list) -> bool:
 
     try:
         new_docs = await asyncio.to_thread(load_uploaded_documents, valid_entries)
-        if not new_docs:
+        if not new_docs or not any((getattr(d, "text", "") or "").strip() for d in new_docs):
             upload_status.content = (
-                "No readable text was found in the uploaded file(s)."
+                "No readable text was found in the uploaded file(s). "
+                "If this is a scanned image PDF, please upload a text-selectable PDF or DOCX."
             )
             await upload_status.update()
             return False
@@ -324,10 +353,7 @@ async def on_message(message: cl.Message):
 
         await msg.update()
 
-    except Exception:
+    except Exception as exc:
         logger.exception("Error while handling chat message.")
-        msg.content = (
-            "Sorry, something went wrong while generating your response. "
-            "Please try again in a moment."
-        )
+        msg.content = _classify_chat_error(exc)
         await msg.update()

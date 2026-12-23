@@ -46,7 +46,7 @@ EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "huggingface").lower()
 
 # ── Google Gemini (Free Tier via Google AI Studio) ────────────────
 GOOGLE_API_KEY: str = os.getenv("GOOGLE_API_KEY", "").strip()
-GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-flash-latest").strip()
 GEMINI_EMBEDDING_MODEL: str = os.getenv(
     "GEMINI_EMBEDDING_MODEL", "gemini-embedding-001"
 ).strip()
